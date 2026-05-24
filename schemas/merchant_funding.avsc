@@ -1,0 +1,110 @@
+{
+  "type": "record",
+  "name": "MerchantFunding",
+  "namespace": "com.payment.platform.funding",
+  "doc": "Aggregated merchant funding record produced after settlement reconciliation. Represents the net amount owed to a merchant for a settlement batch.",
+  "fields": [
+    {
+      "name": "funding_id",
+      "type": "string",
+      "doc": "UUID for this funding record."
+    },
+    {
+      "name": "merchant_id",
+      "type": "string",
+      "doc": "Merchant receiving this funding."
+    },
+    {
+      "name": "settlement_batch_id",
+      "type": "string",
+      "doc": "Identifier of the settlement batch this funding belongs to."
+    },
+    {
+      "name": "settlement_date",
+      "type": "string",
+      "doc": "Date (YYYY-MM-DD) on which funds are disbursed to the merchant."
+    },
+    {
+      "name": "gross_sales_cents",
+      "type": "long",
+      "doc": "Total gross sales volume in cents for this settlement period."
+    },
+    {
+      "name": "total_refunds_cents",
+      "type": "long",
+      "doc": "Total refunds issued in cents for this settlement period."
+    },
+    {
+      "name": "total_chargebacks_cents",
+      "type": "long",
+      "doc": "Total chargeback amounts in cents for this settlement period."
+    },
+    {
+      "name": "platform_fees_cents",
+      "type": "long",
+      "doc": "Total platform fees deducted in cents."
+    },
+    {
+      "name": "acquirer_fees_cents",
+      "type": "long",
+      "doc": "Total acquirer processing fees in cents."
+    },
+    {
+      "name": "net_funding_cents",
+      "type": "long",
+      "doc": "Net amount to disburse: gross_sales - refunds - chargebacks - platform_fees - acquirer_fees."
+    },
+    {
+      "name": "currency_code",
+      "type": "string",
+      "doc": "ISO 4217 currency code for this funding."
+    },
+    {
+      "name": "transaction_count",
+      "type": "int",
+      "doc": "Number of transactions included in this funding batch."
+    },
+    {
+      "name": "funding_status",
+      "type": {
+        "type": "enum",
+        "name": "FundingStatus",
+        "symbols": ["PENDING", "APPROVED", "DISBURSED", "ON_HOLD", "FAILED"]
+      },
+      "doc": "Current state of this funding record."
+    },
+    {
+      "name": "double_entry_validated",
+      "type": "boolean",
+      "default": false,
+      "doc": "True if all underlying ledger entries have passed double-entry validation."
+    },
+    {
+      "name": "ledger_debit_sum_cents",
+      "type": ["null", "long"],
+      "default": null,
+      "doc": "Sum of all DEBIT ledger entries for this batch. Must equal ledger_credit_sum_cents."
+    },
+    {
+      "name": "ledger_credit_sum_cents",
+      "type": ["null", "long"],
+      "default": null,
+      "doc": "Sum of all CREDIT ledger entries for this batch. Must equal ledger_debit_sum_cents."
+    },
+    {
+      "name": "created_at_ms",
+      "type": "long",
+      "doc": "Unix epoch milliseconds when this funding record was created."
+    },
+    {
+      "name": "updated_at_ms",
+      "type": "long",
+      "doc": "Unix epoch milliseconds when this funding record was last modified."
+    },
+    {
+      "name": "schema_version",
+      "type": "string",
+      "default": "1.0.0"
+    }
+  ]
+}

@@ -1,0 +1,110 @@
+{
+  "type": "record",
+  "name": "LedgerEntry",
+  "namespace": "com.payment.platform.ledger",
+  "doc": "Represents a single double-entry bookkeeping ledger line. Every PaymentEvent produces exactly two LedgerEntry records: one DEBIT and one CREDIT of equal amount, ensuring the ledger always balances.",
+  "fields": [
+    {
+      "name": "entry_id",
+      "type": "string",
+      "doc": "UUID for this ledger entry. Globally unique across the entire ledger."
+    },
+    {
+      "name": "source_event_id",
+      "type": "string",
+      "doc": "References the PaymentEvent.event_id that triggered this entry."
+    },
+    {
+      "name": "transaction_id",
+      "type": "string",
+      "doc": "Parent transaction shared with PaymentEvent."
+    },
+    {
+      "name": "entry_type",
+      "type": {
+        "type": "enum",
+        "name": "LedgerEntryType",
+        "symbols": ["DEBIT", "CREDIT"]
+      },
+      "doc": "Accounting direction. Every transaction generates exactly one DEBIT and one CREDIT entry."
+    },
+    {
+      "name": "account_id",
+      "type": "string",
+      "doc": "Chart of accounts identifier. e.g. MERCHANT-{merchant_id}, PLATFORM-REVENUE, ACQUIRER-{acquirer_id}."
+    },
+    {
+      "name": "account_type",
+      "type": {
+        "type": "enum",
+        "name": "AccountType",
+        "symbols": [
+          "MERCHANT_PAYABLE",
+          "PLATFORM_REVENUE",
+          "PLATFORM_FEE_RECEIVABLE",
+          "ACQUIRER_SETTLEMENT",
+          "CUSTOMER_REFUND_PAYABLE",
+          "CHARGEBACK_LIABILITY",
+          "SUSPENSE"
+        ]
+      },
+      "doc": "Classification of the account for reporting and reconciliation."
+    },
+    {
+      "name": "amount_cents",
+      "type": "long",
+      "doc": "Absolute value of the ledger entry in cents. Always positive. Direction is captured by entry_type."
+    },
+    {
+      "name": "currency_code",
+      "type": "string",
+      "doc": "ISO 4217 currency code."
+    },
+    {
+      "name": "balance_after_cents",
+      "type": ["null", "long"],
+      "default": null,
+      "doc": "Running account balance after this entry is applied. Populated during reconciliation."
+    },
+    {
+      "name": "effective_date",
+      "type": "string",
+      "doc": "Calendar date (YYYY-MM-DD) on which this entry is effective for accounting purposes."
+    },
+    {
+      "name": "settlement_date",
+      "type": ["null", "string"],
+      "default": null,
+      "doc": "Date funds are expected to settle, if known. Null for real-time events."
+    },
+    {
+      "name": "is_reconciled",
+      "type": "boolean",
+      "default": false,
+      "doc": "True if this entry has been matched with its counterpart and balance verified."
+    },
+    {
+      "name": "reconciliation_batch_id",
+      "type": ["null", "string"],
+      "default": null,
+      "doc": "Identifies the reconciliation batch that validated this entry."
+    },
+    {
+      "name": "merchant_id",
+      "type": ["null", "string"],
+      "default": null,
+      "doc": "Denormalized merchant_id for analytics queries. Null for non-merchant accounts."
+    },
+    {
+      "name": "entry_timestamp_ms",
+      "type": "long",
+      "doc": "Unix epoch milliseconds when this ledger entry was created by the pipeline."
+    },
+    {
+      "name": "schema_version",
+      "type": "string",
+      "default": "1.0.0",
+      "doc": "Schema version for registry compatibility tracking."
+    }
+  ]
+}

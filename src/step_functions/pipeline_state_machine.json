@@ -1,0 +1,316 @@
+{
+  "Comment": "Payment Event Sourcing & Ledger Reconciliation Pipeline — orchestrates daily batch processing from MSK ingestion through Redshift loading, with data quality gates and alerting at each stage.",
+  "StartAt": "ValidateInputParameters",
+
+  "States": {
+
+    "ValidateInputParameters": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${ValidateParamsLambdaArn}",
+        "Payload": {
+          "reconciliation_date.$": "$.reconciliation_date",
+          "environment.$": "$.environment"
+        }
+      },
+      "ResultPath": "$.validation_result",
+      "Retry": [
+        {
+          "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "AlertOnFailure",
+          "ResultPath": "$.error"
+        }
+      ],
+      "Next": "CheckMSKLag"
+    },
+
+    "CheckMSKLag": {
+      "Type": "Task",
+      "Comment": "Check MSK consumer group lag before starting batch. Abort if lag > threshold to avoid processing stale data.",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${MSKLagCheckLambdaArn}",
+        "Payload": {
+          "topic": "payment.events.raw",
+          "consumer_group": "ledger-processor-cg",
+          "max_lag_threshold": 100000
+        }
+      },
+      "ResultPath": "$.msk_lag",
+      "Next": "IsMSKLagAcceptable"
+    },
+
+    "IsMSKLagAcceptable": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.msk_lag.Payload.is_acceptable",
+          "BooleanEquals": true,
+          "Next": "StartGlueStreamingJob"
+        }
+      ],
+      "Default": "WaitForMSKLagDrain"
+    },
+
+    "WaitForMSKLagDrain": {
+      "Type": "Wait",
+      "Seconds": 300,
+      "Comment": "Wait 5 minutes and re-check MSK lag before proceeding.",
+      "Next": "CheckMSKLag"
+    },
+
+    "StartGlueStreamingJob": {
+      "Type": "Task",
+      "Comment": "Start PySpark Structured Streaming Glue job for real-time ledger entry generation.",
+      "Resource": "arn:aws:states:::glue:startJobRun.sync",
+      "Parameters": {
+        "JobName": "payment-stream-processor",
+        "Arguments": {
+          "--environment.$": "$.environment",
+          "--reconciliation_date.$": "$.reconciliation_date"
+        }
+      },
+      "ResultPath": "$.streaming_job",
+      "Retry": [
+        {
+          "ErrorEquals": ["Glue.ConcurrentRunsExceededException"],
+          "IntervalSeconds": 60,
+          "MaxAttempts": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "AlertOnFailure",
+          "ResultPath": "$.error"
+        }
+      ],
+      "Next": "RunSchemaValidation"
+    },
+
+    "RunSchemaValidation": {
+      "Type": "Task",
+      "Comment": "Lambda-invoked Great Expectations checkpoint validates Avro schema compliance on newly landed Parquet files.",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${SchemaValidationLambdaArn}",
+        "Payload": {
+          "s3_path.$": "States.Format('s3://{}/transformed/ledger-entries/event_date={}/', $.s3_bucket, $.reconciliation_date)",
+          "checkpoint_name": "ledger_entries_schema_checkpoint",
+          "environment.$": "$.environment"
+        }
+      },
+      "ResultPath": "$.schema_validation",
+      "Next": "IsSchemaValid"
+    },
+
+    "IsSchemaValid": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.schema_validation.Payload.success",
+          "BooleanEquals": true,
+          "Next": "RunLedgerReconciliation"
+        }
+      ],
+      "Default": "AlertSchemaFailure"
+    },
+
+    "AlertSchemaFailure": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "${AlertTopicArn}",
+        "Subject": "SCHEMA VALIDATION FAILED — Payment Pipeline",
+        "Message.$": "States.Format('Schema validation failed for date {} in env {}. Details: {}', $.reconciliation_date, $.environment, $.schema_validation.Payload.failure_summary)"
+      },
+      "Next": "PipelineFailed"
+    },
+
+    "RunLedgerReconciliation": {
+      "Type": "Task",
+      "Comment": "Daily batch Spark job: double-entry bookkeeping validation + merchant funding aggregation.",
+      "Resource": "arn:aws:states:::glue:startJobRun.sync",
+      "Parameters": {
+        "JobName": "ledger-reconciliation",
+        "Arguments": {
+          "--RECONCILIATION_DATE.$": "$.reconciliation_date",
+          "--ENVIRONMENT.$": "$.environment"
+        }
+      },
+      "ResultPath": "$.reconciliation_job",
+      "Retry": [
+        {
+          "ErrorEquals": ["States.TaskFailed"],
+          "IntervalSeconds": 120,
+          "MaxAttempts": 2,
+          "BackoffRate": 1.5
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "AlertOnFailure",
+          "ResultPath": "$.error"
+        }
+      ],
+      "Next": "CheckReconciliationAccuracy"
+    },
+
+    "CheckReconciliationAccuracy": {
+      "Type": "Task",
+      "Comment": "Query Redshift reconciliation_summary table to check if accuracy >= 99.9% threshold.",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${ReconAccuracyCheckLambdaArn}",
+        "Payload": {
+          "reconciliation_date.$": "$.reconciliation_date",
+          "min_accuracy_pct": 99.9
+        }
+      },
+      "ResultPath": "$.accuracy_check",
+      "Next": "IsAccuracyAcceptable"
+    },
+
+    "IsAccuracyAcceptable": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.accuracy_check.Payload.accuracy_pct",
+          "NumericGreaterThanEquals": 99.9,
+          "Next": "LoadRedshiftMaterializedViews"
+        }
+      ],
+      "Default": "AlertLowAccuracy"
+    },
+
+    "AlertLowAccuracy": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "${AlertTopicArn}",
+        "Subject": "LOW RECONCILIATION ACCURACY — Manual Review Required",
+        "Message.$": "States.Format('Reconciliation accuracy {}% is below 99.9% threshold for date {}. {} unbalanced transactions require manual review.', $.accuracy_check.Payload.accuracy_pct, $.reconciliation_date, $.accuracy_check.Payload.unbalanced_count)"
+      },
+      "Next": "PipelineFailed"
+    },
+
+    "LoadRedshiftMaterializedViews": {
+      "Type": "Task",
+      "Comment": "Refresh Redshift materialized views for payment funnels and merchant funding dashboards.",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${RedshiftMVRefreshLambdaArn}",
+        "Payload": {
+          "materialized_views": [
+            "payment_ledger.mv_merchant_funding_daily",
+            "payment_ledger.mv_payment_funnel_summary",
+            "payment_ledger.mv_settlement_reconciliation",
+            "payment_ledger.mv_chargeback_risk_by_merchant"
+          ],
+          "reconciliation_date.$": "$.reconciliation_date"
+        }
+      },
+      "ResultPath": "$.mv_refresh",
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "AlertOnFailure",
+          "ResultPath": "$.error"
+        }
+      ],
+      "Next": "RunDataQualityGate"
+    },
+
+    "RunDataQualityGate": {
+      "Type": "Task",
+      "Comment": "Final Great Expectations data quality suite against Redshift — validates referential integrity, null rates, and business rule compliance.",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${DataQualityGateLambdaArn}",
+        "Payload": {
+          "suite_name": "payment_platform_production_suite",
+          "reconciliation_date.$": "$.reconciliation_date",
+          "environment.$": "$.environment"
+        }
+      },
+      "ResultPath": "$.dq_gate",
+      "Next": "IsDQPassing"
+    },
+
+    "IsDQPassing": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.dq_gate.Payload.success",
+          "BooleanEquals": true,
+          "Next": "PublishPipelineSuccessMetrics"
+        }
+      ],
+      "Default": "AlertDQFailure"
+    },
+
+    "AlertDQFailure": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "${AlertTopicArn}",
+        "Subject": "DATA QUALITY GATE FAILED — Payment Pipeline",
+        "Message.$": "States.Format('DQ gate failed for {} in {}. Failed expectations: {}', $.reconciliation_date, $.environment, $.dq_gate.Payload.failed_expectations)"
+      },
+      "Next": "PipelineFailed"
+    },
+
+    "PublishPipelineSuccessMetrics": {
+      "Type": "Task",
+      "Comment": "Publish custom CloudWatch metrics and notify Datadog of successful pipeline completion.",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${MetricsPublisherLambdaArn}",
+        "Payload": {
+          "pipeline": "payment-event-sourcing",
+          "status": "SUCCESS",
+          "reconciliation_date.$": "$.reconciliation_date",
+          "environment.$": "$.environment",
+          "metrics": {
+            "reconciliation_accuracy.$": "$.accuracy_check.Payload.accuracy_pct",
+            "total_transactions.$": "$.accuracy_check.Payload.total_transactions",
+            "unbalanced_transactions.$": "$.accuracy_check.Payload.unbalanced_count"
+          }
+        }
+      },
+      "ResultPath": "$.metrics",
+      "Next": "PipelineSucceeded"
+    },
+
+    "AlertOnFailure": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "${AlertTopicArn}",
+        "Subject": "PIPELINE FAILURE — Payment Event Sourcing Platform",
+        "Message.$": "States.Format('Pipeline failed for date {} in env {}. Error: {}', $.reconciliation_date, $.environment, $.error)"
+      },
+      "Next": "PipelineFailed"
+    },
+
+    "PipelineSucceeded": {
+      "Type": "Succeed"
+    },
+
+    "PipelineFailed": {
+      "Type": "Fail",
+      "Error": "PipelineExecutionFailed",
+      "Cause": "One or more pipeline stages failed. Check CloudWatch Logs and SNS alerts."
+    }
+  }
+}

@@ -1,0 +1,242 @@
+{
+  "title": "Payment Event Sourcing Platform — Pipeline Dashboard",
+  "description": "Real-time monitoring of the payment event ingestion pipeline: MSK throughput, Glue streaming health, ledger reconciliation accuracy, and merchant funding status.",
+  "layout_type": "ordered",
+  "is_read_only": false,
+  "template_variables": [
+    {
+      "name": "env",
+      "prefix": "env",
+      "default": "prod",
+      "available_values": ["dev", "staging", "prod"]
+    }
+  ],
+  "widgets": [
+    {
+      "definition": {
+        "type": "group",
+        "title": "Pipeline Health Overview",
+        "layout_type": "ordered",
+        "widgets": [
+          {
+            "definition": {
+              "type": "check_status",
+              "title": "Overall Pipeline Health",
+              "check": "payment_platform.pipeline_healthy",
+              "grouping": "cluster",
+              "group_by": ["env"],
+              "tags": ["env:$env"]
+            }
+          },
+          {
+            "definition": {
+              "type": "query_value",
+              "title": "MSK Consumer Lag",
+              "requests": [
+                {
+                  "q": "max:payment_platform.msk.consumer_lag{env:$env}",
+                  "aggregator": "last",
+                  "conditional_formats": [
+                    {"comparator": "<",  "value": 1000,  "palette": "white_on_green"},
+                    {"comparator": "<",  "value": 10000, "palette": "white_on_yellow"},
+                    {"comparator": ">=", "value": 10000, "palette": "white_on_red"}
+                  ]
+                }
+              ],
+              "autoscale": true,
+              "precision": 0
+            }
+          },
+          {
+            "definition": {
+              "type": "query_value",
+              "title": "Reconciliation Accuracy (%)",
+              "requests": [
+                {
+                  "q": "avg:payment_platform.reconciliation.accuracy_pct{env:$env}",
+                  "aggregator": "last",
+                  "conditional_formats": [
+                    {"comparator": ">=", "value": 99.9, "palette": "white_on_green"},
+                    {"comparator": ">=", "value": 99.0, "palette": "white_on_yellow"},
+                    {"comparator": "<",  "value": 99.0, "palette": "white_on_red"}
+                  ]
+                }
+              ],
+              "precision": 3
+            }
+          },
+          {
+            "definition": {
+              "type": "query_value",
+              "title": "DLQ Depth",
+              "requests": [
+                {
+                  "q": "max:payment_platform.dlq.depth{env:$env}",
+                  "aggregator": "last",
+                  "conditional_formats": [
+                    {"comparator": "=",  "value": 0,    "palette": "white_on_green"},
+                    {"comparator": "<",  "value": 100,  "palette": "white_on_yellow"},
+                    {"comparator": ">=", "value": 100,  "palette": "white_on_red"}
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "type": "group",
+        "title": "MSK / Event Ingestion",
+        "layout_type": "ordered",
+        "widgets": [
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Payment Event Throughput (events/sec)",
+              "requests": [
+                {
+                  "q": "sum:payment_platform.msk.events_ingested{env:$env}.as_rate()",
+                  "display_type": "line",
+                  "style": {"palette": "dog_classic", "line_type": "solid"}
+                }
+              ],
+              "yaxis": {"min": "0"},
+              "markers": [
+                {"value": "y = 57", "display_type": "warning dashed", "label": "5M/day SLA"}
+              ]
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Consumer Group Lag by Partition",
+              "requests": [
+                {
+                  "q": "max:payment_platform.msk.consumer_lag{env:$env} by {kafka_partition}",
+                  "display_type": "area"
+                }
+              ]
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "DLQ Depth Over Time",
+              "requests": [
+                {
+                  "q": "max:payment_platform.dlq.depth{env:$env}",
+                  "display_type": "bars",
+                  "style": {"palette": "warm"}
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "type": "group",
+        "title": "Glue Streaming Job Health",
+        "layout_type": "ordered",
+        "widgets": [
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Glue Job Status (1=Healthy, 0=Unhealthy)",
+              "requests": [
+                {
+                  "q": "min:payment_platform.glue.job_healthy{env:$env,job_name:payment-stream-processor}",
+                  "display_type": "bars",
+                  "style": {"palette": "green_to_orange"}
+                }
+              ],
+              "yaxis": {"min": "0", "max": "1.1"}
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "End-to-End Latency (ms) — p50 / p95 / p99",
+              "requests": [
+                {
+                  "q": "p50:payment_platform.pipeline.e2e_latency_ms{env:$env}",
+                  "display_type": "line",
+                  "metadata": [{"expression": "p50:payment_platform.pipeline.e2e_latency_ms{env:$env}", "alias_name": "p50"}]
+                },
+                {
+                  "q": "p95:payment_platform.pipeline.e2e_latency_ms{env:$env}",
+                  "display_type": "line",
+                  "metadata": [{"expression": "p95:payment_platform.pipeline.e2e_latency_ms{env:$env}", "alias_name": "p95"}]
+                },
+                {
+                  "q": "p99:payment_platform.pipeline.e2e_latency_ms{env:$env}",
+                  "display_type": "line",
+                  "metadata": [{"expression": "p99:payment_platform.pipeline.e2e_latency_ms{env:$env}", "alias_name": "p99"}]
+                }
+              ],
+              "markers": [
+                {"value": "y = 3000", "display_type": "error dashed", "label": "p99 SLA (3s)"}
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "definition": {
+        "type": "group",
+        "title": "Ledger Reconciliation & Merchant Funding",
+        "layout_type": "ordered",
+        "widgets": [
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Daily Reconciliation Accuracy (%)",
+              "requests": [
+                {
+                  "q": "avg:payment_platform.reconciliation.accuracy_pct{env:$env}",
+                  "display_type": "line",
+                  "style": {"palette": "cool"}
+                }
+              ],
+              "markers": [
+                {"value": "y = 99.9", "display_type": "error dashed", "label": "SLA (99.9%)"}
+              ]
+            }
+          },
+          {
+            "definition": {
+              "type": "timeseries",
+              "title": "Chargeback Count by Day",
+              "requests": [
+                {
+                  "q": "sum:payment_platform.chargebacks.count{env:$env}.as_count()",
+                  "display_type": "bars",
+                  "style": {"palette": "warm"}
+                }
+              ]
+            }
+          },
+          {
+            "definition": {
+              "type": "query_table",
+              "title": "Top 10 Merchants by Net Funding (Today)",
+              "requests": [
+                {
+                  "q": "sum:payment_platform.merchant.net_funding_cents{env:$env} by {merchant_id}",
+                  "order": "desc",
+                  "alias": "Net Funding (cents)",
+                  "limit": 10,
+                  "aggregator": "sum"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

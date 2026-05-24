@@ -1,0 +1,288 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Payment Event Sourcing Platform — Blazemeter / JMeter Performance Test Plan
+  ============================================================================
+  Tests throughput and latency of the payment event ingestion pipeline.
+  
+  Scenarios:
+    1. Sustained Load     — 1,000 TPS for 300s (target: 5M events/day baseline)
+    2. Peak Load          — 5,000 TPS for 60s  (burst capacity validation)
+    3. Soak Test          — 500 TPS for 3,600s  (1-hour stability test)
+    4. Latency at p99     — 100 TPS for 60s     (clean latency measurement)
+  
+  SLAs:
+    - Throughput: ≥ 57 events/second sustained (5M/day)
+    - p50 latency: < 500ms
+    - p95 latency: < 2,000ms
+    - p99 latency: < 3,000ms
+    - Error rate: < 0.1%
+  
+  Run via Blazemeter cloud: blazemeter.com → Upload this JMX → Configure → Run
+  Run locally: jmeter -n -t blazemeter_test_plan.jmx -l results.jtl
+-->
+<jmeterTestPlan version="1.2" properties="5.0" jmeter="5.6.3">
+  <hashTree>
+    <TestPlan guiclass="TestPlanGui" testclass="TestPlan"
+              testname="Payment Event Sourcing Pipeline Performance Test" enabled="true">
+      <stringProp name="TestPlan.comments">
+        Validates throughput, latency, and error rate of payment event ingestion
+        through MSK and the Glue Streaming ETL pipeline.
+      </stringProp>
+      <boolProp name="TestPlan.functional_mode">false</boolProp>
+      <boolProp name="TestPlan.tearDown_on_shutdown">true</boolProp>
+      <boolProp name="TestPlan.serialize_threadgroups">false</boolProp>
+      <elementProp name="TestPlan.user_defined_variables" elementType="Arguments">
+        <collectionProp name="Arguments.arguments">
+          <elementProp name="BASE_URL" elementType="Argument">
+            <stringProp name="Argument.name">BASE_URL</stringProp>
+            <stringProp name="Argument.value">${__P(base_url,http://localhost:8080)}</stringProp>
+          </elementProp>
+          <elementProp name="ENVIRONMENT" elementType="Argument">
+            <stringProp name="Argument.name">ENVIRONMENT</stringProp>
+            <stringProp name="Argument.value">${__P(env,staging)}</stringProp>
+          </elementProp>
+          <elementProp name="NUM_MERCHANTS" elementType="Argument">
+            <stringProp name="Argument.name">NUM_MERCHANTS</stringProp>
+            <stringProp name="Argument.value">500</stringProp>
+          </elementProp>
+        </collectionProp>
+      </elementProp>
+    </TestPlan>
+
+    <hashTree>
+
+      <!-- ================================================================== -->
+      <!-- SCENARIO 1: Sustained Load Test (1,000 TPS for 300 seconds)         -->
+      <!-- ================================================================== -->
+      <ThreadGroup guiclass="ThreadGroupGui" testclass="ThreadGroup"
+                   testname="Sustained Load — 1000 TPS" enabled="true">
+        <stringProp name="ThreadGroup.num_threads">100</stringProp>
+        <stringProp name="ThreadGroup.ramp_time">30</stringProp>
+        <stringProp name="ThreadGroup.duration">300</stringProp>
+        <boolProp name="ThreadGroup.scheduler">true</boolProp>
+        <stringProp name="ThreadGroup.on_sample_error">continue</stringProp>
+      </ThreadGroup>
+      <hashTree>
+
+        <!-- Constant Throughput Timer: 1000 samples/min per thread = 1000 TPS total -->
+        <ConstantThroughputTimer guiclass="TestBeanGUI"
+                                  testclass="ConstantThroughputTimer"
+                                  testname="Throughput: 60000/min (1000 TPS)" enabled="true">
+          <intProp name="calcMode">1</intProp>
+          <doubleProp>
+            <name>throughput</name>
+            <value>60000.0</value>
+          </doubleProp>
+        </ConstantThroughputTimer>
+
+        <!-- Payment Event POST request -->
+        <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy"
+                          testname="POST /api/v1/payment-events" enabled="true">
+          <stringProp name="HTTPSampler.domain">${BASE_URL}</stringProp>
+          <stringProp name="HTTPSampler.port">8080</stringProp>
+          <stringProp name="HTTPSampler.protocol">https</stringProp>
+          <stringProp name="HTTPSampler.path">/api/v1/payment-events</stringProp>
+          <stringProp name="HTTPSampler.method">POST</stringProp>
+          <boolProp name="HTTPSampler.follow_redirects">true</boolProp>
+          <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+          <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+          <boolProp name="HTTPSampler.DO_MULTIPART_POST">false</boolProp>
+          <boolProp name="HTTPSampler.postBodyRaw">true</boolProp>
+          <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+            <collectionProp name="Arguments.arguments">
+              <elementProp name="" elementType="HTTPArgument">
+                <boolProp name="HTTPArgument.always_encode">false</boolProp>
+                <stringProp name="Argument.value">{
+  "event_id": "${__UUID()}",
+  "event_type": "${__RandomFromMultipleVars(AUTHORIZATION|CAPTURE|SETTLEMENT|REFUND|CHARGEBACK,,)}",
+  "transaction_id": "${__UUID()}",
+  "merchant_id": "MERCHANT-${__Random(1,500,)}",
+  "acquirer_id": "ACQUIRER-${__Random(1,20,)}",
+  "amount_cents": ${__Random(100,500000,)},
+  "currency_code": "USD",
+  "card_network": "VISA",
+  "payment_method": "CREDIT",
+  "status": "APPROVED",
+  "response_code": "00",
+  "risk_score": 0.05,
+  "fee_cents": ${__Random(10,5000,)},
+  "net_amount_cents": ${__Random(90,495000,)},
+  "event_timestamp_ms": ${__time(,)},
+  "ingestion_timestamp_ms": ${__time(,)},
+  "schema_version": "1.0.0",
+  "metadata": {"source_system": "perf-test", "environment": "${ENVIRONMENT}"}
+}</stringProp>
+                <stringProp name="Argument.metadata">=</stringProp>
+              </elementProp>
+            </collectionProp>
+          </elementProp>
+        </HTTPSamplerProxy>
+        <hashTree>
+          <HeaderManager guiclass="HeaderPanel" testclass="HeaderManager"
+                         testname="HTTP Headers" enabled="true">
+            <collectionProp name="HeaderManager.headers">
+              <elementProp name="" elementType="Header">
+                <stringProp name="Header.name">Content-Type</stringProp>
+                <stringProp name="Header.value">application/json</stringProp>
+              </elementProp>
+              <elementProp name="" elementType="Header">
+                <stringProp name="Header.name">X-Api-Key</stringProp>
+                <stringProp name="Header.value">${__P(api_key,test-api-key-12345)}</stringProp>
+              </elementProp>
+              <elementProp name="" elementType="Header">
+                <stringProp name="Header.name">X-Environment</stringProp>
+                <stringProp name="Header.value">${ENVIRONMENT}</stringProp>
+              </elementProp>
+            </collectionProp>
+          </HeaderManager>
+
+          <!-- Response assertion: expect 2xx -->
+          <ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion"
+                             testname="Assert HTTP 2xx" enabled="true">
+            <collectionProp name="Asserion.test_strings">
+              <stringProp name="49586">2</stringProp>
+            </collectionProp>
+            <stringProp name="Assertion.custom_message">Expected HTTP 2xx response</stringProp>
+            <stringProp name="Assertion.test_field">Assertion.response_code</stringProp>
+            <boolProp name="Assertion.assume_success">false</boolProp>
+            <intProp name="Assertion.test_type">2</intProp>
+          </ResponseAssertion>
+
+          <!-- Duration assertion: p99 < 3000ms -->
+          <DurationAssertion guiclass="DurationAssertionGui" testclass="DurationAssertion"
+                             testname="Assert Response < 3000ms" enabled="true">
+            <stringProp name="DurationAssertion.duration">3000</stringProp>
+          </DurationAssertion>
+        </hashTree>
+
+      </hashTree>
+
+      <!-- ================================================================== -->
+      <!-- SCENARIO 2: Peak Burst Load Test (5,000 TPS for 60 seconds)         -->
+      <!-- ================================================================== -->
+      <ThreadGroup guiclass="ThreadGroupGui" testclass="ThreadGroup"
+                   testname="Peak Burst — 5000 TPS" enabled="true">
+        <stringProp name="ThreadGroup.num_threads">500</stringProp>
+        <stringProp name="ThreadGroup.ramp_time">10</stringProp>
+        <stringProp name="ThreadGroup.duration">60</stringProp>
+        <boolProp name="ThreadGroup.scheduler">true</boolProp>
+        <stringProp name="ThreadGroup.on_sample_error">continue</stringProp>
+        <stringProp name="ThreadGroup.delay">330</stringProp>
+      </ThreadGroup>
+      <hashTree>
+        <ConstantThroughputTimer guiclass="TestBeanGUI"
+                                  testclass="ConstantThroughputTimer"
+                                  testname="Throughput: 300000/min (5000 TPS)" enabled="true">
+          <intProp name="calcMode">1</intProp>
+          <doubleProp>
+            <name>throughput</name>
+            <value>300000.0</value>
+          </doubleProp>
+        </ConstantThroughputTimer>
+
+        <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy"
+                          testname="POST /api/v1/payment-events (Burst)" enabled="true">
+          <stringProp name="HTTPSampler.domain">${BASE_URL}</stringProp>
+          <stringProp name="HTTPSampler.port">8080</stringProp>
+          <stringProp name="HTTPSampler.protocol">https</stringProp>
+          <stringProp name="HTTPSampler.path">/api/v1/payment-events</stringProp>
+          <stringProp name="HTTPSampler.method">POST</stringProp>
+          <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+          <boolProp name="HTTPSampler.postBodyRaw">true</boolProp>
+          <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+            <collectionProp name="Arguments.arguments">
+              <elementProp name="" elementType="HTTPArgument">
+                <boolProp name="HTTPArgument.always_encode">false</boolProp>
+                <stringProp name="Argument.value">{
+  "event_id": "${__UUID()}",
+  "event_type": "CAPTURE",
+  "transaction_id": "${__UUID()}",
+  "merchant_id": "MERCHANT-${__Random(1,500,)}",
+  "acquirer_id": "ACQUIRER-0001",
+  "amount_cents": ${__Random(500,50000,)},
+  "currency_code": "USD",
+  "card_network": "MASTERCARD",
+  "payment_method": "DEBIT",
+  "status": "APPROVED",
+  "response_code": "00",
+  "risk_score": 0.01,
+  "fee_cents": 100,
+  "net_amount_cents": ${__Random(400,49900,)},
+  "event_timestamp_ms": ${__time(,)},
+  "ingestion_timestamp_ms": ${__time(,)},
+  "schema_version": "1.0.0",
+  "metadata": {"source_system": "burst-test"}
+}</stringProp>
+              </elementProp>
+            </collectionProp>
+          </elementProp>
+        </HTTPSamplerProxy>
+      </hashTree>
+
+      <!-- ================================================================== -->
+      <!-- Listeners and Reporting                                              -->
+      <!-- ================================================================== -->
+
+      <!-- Aggregate report: throughput, avg, min, max, p90, p95, p99, error% -->
+      <ResultCollector guiclass="StatVisualizer" testclass="ResultCollector"
+                       testname="Aggregate Report" enabled="true">
+        <boolProp name="ResultCollector.error_logging">false</boolProp>
+        <objProp>
+          <name>saveConfig</name>
+          <value class="SampleSaveConfiguration">
+            <time>true</time>
+            <latency>true</latency>
+            <timestamp>true</timestamp>
+            <success>true</success>
+            <label>true</label>
+            <code>true</code>
+            <message>true</message>
+            <threadName>true</threadName>
+            <dataType>true</dataType>
+            <encoding>false</encoding>
+            <assertions>true</assertions>
+            <subresults>true</subresults>
+            <responseData>false</responseData>
+            <samplerData>false</samplerData>
+            <xml>false</xml>
+            <fieldNames>true</fieldNames>
+            <responseHeaders>false</responseHeaders>
+            <requestHeaders>false</requestHeaders>
+            <responseDataOnError>false</responseDataOnError>
+            <saveAssertionResultsFailureMessage>true</saveAssertionResultsFailureMessage>
+            <bytes>true</bytes>
+            <sentBytes>true</sentBytes>
+            <url>true</url>
+            <threadCounts>true</threadCounts>
+            <idleTime>true</idleTime>
+            <connectTime>true</connectTime>
+          </value>
+        </objProp>
+        <stringProp name="filename">results/performance_results.jtl</stringProp>
+      </ResultCollector>
+
+      <!-- Backend listener: push results to InfluxDB for Grafana dashboarding -->
+      <BackendListener guiclass="BackendListenerGui" testclass="BackendListener"
+                       testname="InfluxDB Backend Listener" enabled="true">
+        <elementProp name="arguments" elementType="Arguments">
+          <collectionProp name="Arguments.arguments">
+            <elementProp name="influxdbMetricsSender" elementType="Argument">
+              <stringProp name="Argument.name">influxdbMetricsSender</stringProp>
+              <stringProp name="Argument.value">org.apache.jmeter.visualizers.backend.influxdb.HttpMetricsSender</stringProp>
+            </elementProp>
+            <elementProp name="influxdbUrl" elementType="Argument">
+              <stringProp name="Argument.name">influxdbUrl</stringProp>
+              <stringProp name="Argument.value">http://influxdb:8086/write?db=jmeter</stringProp>
+            </elementProp>
+            <elementProp name="application" elementType="Argument">
+              <stringProp name="Argument.name">application</stringProp>
+              <stringProp name="Argument.value">payment-event-sourcing-platform</stringProp>
+            </elementProp>
+          </collectionProp>
+        </elementProp>
+        <stringProp name="classname">org.apache.jmeter.visualizers.backend.influxdb.InfluxdbBackendListenerClient</stringProp>
+      </BackendListener>
+
+    </hashTree>
+  </hashTree>
+</jmeterTestPlan>

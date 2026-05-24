@@ -1,0 +1,142 @@
+{
+  "type": "record",
+  "name": "PaymentEvent",
+  "namespace": "com.payment.platform.events",
+  "doc": "Represents a raw payment event ingested from upstream payment systems via MSK.",
+  "fields": [
+    {
+      "name": "event_id",
+      "type": "string",
+      "doc": "UUID for this payment event. Globally unique."
+    },
+    {
+      "name": "event_type",
+      "type": {
+        "type": "enum",
+        "name": "PaymentEventType",
+        "symbols": [
+          "AUTHORIZATION",
+          "CAPTURE",
+          "SETTLEMENT",
+          "REFUND",
+          "CHARGEBACK",
+          "REVERSAL",
+          "VOID"
+        ]
+      },
+      "doc": "Type of payment event. Drives routing and ledger entry generation."
+    },
+    {
+      "name": "transaction_id",
+      "type": "string",
+      "doc": "Parent transaction identifier. Multiple events may share a transaction_id."
+    },
+    {
+      "name": "merchant_id",
+      "type": "string",
+      "doc": "Unique identifier of the merchant receiving funds."
+    },
+    {
+      "name": "acquirer_id",
+      "type": "string",
+      "doc": "Acquiring bank identifier."
+    },
+    {
+      "name": "amount_cents",
+      "type": "long",
+      "doc": "Transaction amount in smallest currency unit (cents). Never use floating point for money."
+    },
+    {
+      "name": "currency_code",
+      "type": "string",
+      "doc": "ISO 4217 currency code, e.g. USD, EUR, GBP."
+    },
+    {
+      "name": "card_network",
+      "type": {
+        "type": "enum",
+        "name": "CardNetwork",
+        "symbols": ["VISA", "MASTERCARD", "AMEX", "DISCOVER", "UNKNOWN"]
+      },
+      "doc": "Card network that processed the payment."
+    },
+    {
+      "name": "payment_method",
+      "type": {
+        "type": "enum",
+        "name": "PaymentMethod",
+        "symbols": ["CREDIT", "DEBIT", "PREPAID", "ACH", "WIRE", "WALLET"]
+      },
+      "doc": "Payment instrument type."
+    },
+    {
+      "name": "status",
+      "type": {
+        "type": "enum",
+        "name": "PaymentStatus",
+        "symbols": ["PENDING", "APPROVED", "DECLINED", "FAILED", "REVERSED"]
+      },
+      "doc": "Current status of this payment event."
+    },
+    {
+      "name": "response_code",
+      "type": ["null", "string"],
+      "default": null,
+      "doc": "ISO 8583 response code from the payment network. Null if not yet available."
+    },
+    {
+      "name": "risk_score",
+      "type": ["null", "float"],
+      "default": null,
+      "doc": "Fraud risk score from upstream risk engine. 0.0 (low) to 1.0 (high)."
+    },
+    {
+      "name": "fee_cents",
+      "type": "long",
+      "default": 0,
+      "doc": "Platform fee applied to this transaction in cents."
+    },
+    {
+      "name": "net_amount_cents",
+      "type": "long",
+      "doc": "Amount after fees: amount_cents - fee_cents. Used for merchant funding."
+    },
+    {
+      "name": "event_timestamp_ms",
+      "type": "long",
+      "doc": "Unix epoch milliseconds when the event occurred at source."
+    },
+    {
+      "name": "ingestion_timestamp_ms",
+      "type": "long",
+      "doc": "Unix epoch milliseconds when the event was ingested into MSK."
+    },
+    {
+      "name": "kafka_partition",
+      "type": ["null", "int"],
+      "default": null,
+      "doc": "MSK partition this event was written to. Populated by producer."
+    },
+    {
+      "name": "kafka_offset",
+      "type": ["null", "long"],
+      "default": null,
+      "doc": "MSK offset within partition. Populated after write confirmation."
+    },
+    {
+      "name": "schema_version",
+      "type": "string",
+      "default": "1.0.0",
+      "doc": "Version of this Avro schema. Used to detect schema drift in consumer."
+    },
+    {
+      "name": "metadata",
+      "type": {
+        "type": "map",
+        "values": "string"
+      },
+      "default": {},
+      "doc": "Flexible key-value metadata for extensibility without schema changes."
+    }
+  ]
+}
